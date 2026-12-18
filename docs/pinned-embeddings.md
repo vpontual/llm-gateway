@@ -1,0 +1,5 @@
+# Pinned embeddings
+
+A client that needs exactly one resident Ollama model can issue HTTP/1.1 POST `/api/embed` with `Expect: pinned-embed-v1` and the four headers `X-Ollama-Pin-Server`, `X-Ollama-Pin-Host` (including port), `X-Ollama-Pin-Model` and `X-Ollama-Pin-Digest` (64 lowercase hex digits). Set Content-Length and flush only headers. Send the JSON payload **only after an explicit 100 Continue** from this gateway. Never send on an elapsed timer. Use a direct gateway connection without an intermediary that can synthesize the interim response.
+
+The gateway resolves the named configured server and checks host, backend, running model and digest at admission. A rejected handshake returns 417 or 503. The admitted body must name the same model. The gateway holds the selected route for this request and never retries elsewhere. This checks residency at admission and cannot prevent another caller from unloading a model during inference. This does not authenticate callers. Ordinary advisory pins keep their previous behavior.

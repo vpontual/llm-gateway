@@ -2,6 +2,8 @@
 // aggregates multi-server responses, and logs all traffic.
 
 import http from "node:http";
+import { pinnedEmbed, pinnedBody } from "./pinned-embed";
+import type { RouteDecision } from "./router";
 import type { SlotHandle } from "./busy-tracker";
 import {
   routeModel,
@@ -845,8 +847,14 @@ function prepareBackendRequest(
 
 async function handleRequest(
   req: http.IncomingMessage,
-  res: http.ServerResponse
+  res: http.ServerResponse,
+  fixed?: { route: RouteDecision; model: string },
 ) {
+  if (!fixed && req.headers["x-ollama-pin-digest"] !== undefined) {
+    res.writeHead(417, { connection: "close" });
+    res.end();
+    return;
+  }
   const startTime = Date.now();
 
   const { source, userId } = getSourceIdentifier(req);
@@ -881,7 +889,7 @@ async function handleRequest(
   }
 
   // Read request body for POST/PUT/PATCH/DELETE
-  const body: Buffer =
+  let body: Buffer =
     method !== "GET" && method !== "HEAD" ? await readBody(req) : Buffer.alloc(0);
 
   // Parse the body ONCE here and reuse it across model extraction, the OWUI
@@ -900,6 +908,17 @@ async function handleRequest(
   // translation so routing and logging see the client's intent directly.
   const model = MODEL_ENDPOINTS.has(path) ? extractModelFromParsed(parsedBody) : null;
 
+  if (fixed) {
+    const clean = pinnedBody(parsedBody, fixed.model);
+    if (!clean || !req.complete) {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    body = clean;
+    parsedBody = JSON.parse(clean.toString());
+  }
+
   // Write-protection: require valid API key for destructive operations
   if (PROTECT_WRITES && WRITE_ENDPOINTS.has(path)) {
     const apiKeyHeader = req.headers["x-ollama-api-key"];
@@ -917,12 +936,12 @@ async function handleRequest(
   const pinServerName = typeof pinHeader === "string" ? pinHeader.trim() : null;
 
   const wrapReasoning = shouldWrapOwuiReasoning(req, path, parsedBody, model);
-  const canRetry = model != null && !pinServerName && RETRY_ENDPOINTS.has(path);
+  const canRetry = !fixed && model != null && !pinServerName && RETRY_ENDPOINTS.has(path);
   const excludeServerIds: number[] = [];
 
   for (let attempt = 0; attempt <= MAX_ROUTE_RETRIES; attempt++) {
-    let route;
-    if (pinServerName) {
+    let route = fixed?.route ?? null;
+    if (!fixed && pinServerName) {
       route = await resolveServerByName(pinServerName, model);
     }
     if (!route && model) {
@@ -1112,6 +1131,10 @@ async function main() {
   }
 
   const server = http.createServer(handleRequest);
+  server.on("checkExpectation", (req, res) => {
+    void pinnedEmbed(req, res, resolveServerByName, (route, model) =>
+      handleRequest(req, res, { route, model }));
+  });
 
   // Background refresh of API key cache (every 30s, non-blocking)
   refreshApiKeyCache().catch(() => {});
