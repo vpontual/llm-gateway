@@ -201,6 +201,50 @@ test("selectRoute falls back to most VRAM when model not found", () => {
   assert.equal(result.reason, "fallback_most_vram");
 });
 
+test("selectRoute fallback picks most free VRAM, not largest total RAM", () => {
+  const gib = 1024 * 1024 * 1024;
+  // 128 GB total but only 8 GiB free, vs 64 GB total with all 64 GiB free.
+  const bigBusy = makeServer({
+    id: 10,
+    name: "big-busy",
+    totalRamGb: 128,
+    totalVramUsed: 120 * gib,
+  });
+  const smallFree = makeServer({ id: 11, name: "small-free", totalRamGb: 64 });
+  const result = selectRoute({
+    onlineServers: [bigBusy, smallFree],
+    modelName: "unknown-model",
+    optimisticServerId: null,
+    lastRoutedServerId: null,
+    roundRobinCounter: 0,
+  });
+  assert.ok(result);
+  assert.equal(result.server.name, "small-free");
+  assert.equal(result.reason, "fallback_most_vram");
+});
+
+test("selectRoute fallback round-robins among equal free VRAM", () => {
+  const gib = 1024 * 1024 * 1024;
+  // Different total RAM, same 32 GiB free.
+  const halfUsed = makeServer({
+    id: 12,
+    name: "half-used",
+    totalRamGb: 64,
+    totalVramUsed: 32 * gib,
+  });
+  const untouched = makeServer({ id: 13, name: "untouched", totalRamGb: 32 });
+  const base = {
+    onlineServers: [halfUsed, untouched],
+    modelName: "unknown-model",
+    optimisticServerId: null,
+    lastRoutedServerId: null,
+  };
+  const r0 = selectRoute({ ...base, roundRobinCounter: 0 });
+  const r1 = selectRoute({ ...base, roundRobinCounter: 1 });
+  assert.ok(r0 && r1);
+  assert.notEqual(r0.server.name, r1.server.name);
+});
+
 test("selectRoute prefers loaded over available", () => {
   const nano1Loaded = makeServer({
     ...nano1,
