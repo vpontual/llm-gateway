@@ -23,13 +23,14 @@ export function freeVram(s: ServerSnapshot): number {
 }
 
 /**
- * Pick server by priority: prefer servers with fewer in-flight requests,
- * then highest RAM tier, then round-robin among ties.
+ * Pick server by priority: fewer in-flight requests first, then the highest
+ * score, then round-robin among ties on both.
  */
-export function pickByPriority(
+function pickByScore(
   candidates: ServerSnapshot[],
   roundRobinCounter: number,
-  inFlightCounts?: Map<number, number>
+  inFlightCounts: Map<number, number> | undefined,
+  score: (s: ServerSnapshot) => number
 ): { server: ServerSnapshot; nextCounter: number } {
   const sorted = [...candidates].sort((a, b) => {
     // Primary: fewer in-flight requests (less busy)
@@ -38,18 +39,29 @@ export function pickByPriority(
       const bInFlight = inFlightCounts.get(b.id) ?? 0;
       if (aInFlight !== bInFlight) return aInFlight - bInFlight;
     }
-    // Secondary: more total RAM (bigger server)
-    return b.totalRamGb - a.totalRamGb;
+    return score(b) - score(a);
   });
-  const topRam = sorted[0].totalRamGb;
+  const topScore = score(sorted[0]);
   const topInFlight = inFlightCounts?.get(sorted[0].id) ?? 0;
-  // Tie among servers with same in-flight count and RAM
+  // Tie among servers with same in-flight count and score
   const tied = sorted.filter((s) => {
     const sInFlight = inFlightCounts?.get(s.id) ?? 0;
-    return sInFlight === topInFlight && s.totalRamGb === topRam;
+    return sInFlight === topInFlight && score(s) === topScore;
   });
   const server = tied[roundRobinCounter % tied.length];
   return { server, nextCounter: roundRobinCounter + 1 };
+}
+
+/**
+ * Pick server by priority: prefer servers with fewer in-flight requests,
+ * then highest RAM tier, then round-robin among ties.
+ */
+export function pickByPriority(
+  candidates: ServerSnapshot[],
+  roundRobinCounter: number,
+  inFlightCounts?: Map<number, number>
+): { server: ServerSnapshot; nextCounter: number } {
+  return pickByScore(candidates, roundRobinCounter, inFlightCounts, (s) => s.totalRamGb);
 }
 
 export interface SelectRouteParams {
@@ -249,8 +261,10 @@ export function selectRoute(params: SelectRouteParams): SelectRouteResult | null
     return { server, reason, roundRobinCounter: nextCounter };
   }
 
-  // 3. Fall back to server with most free VRAM
+  // 3. Fall back to server with most free VRAM. This tier scores free VRAM,
+  // not total RAM: the model still has to be pulled and loaded, so a large
+  // server that is nearly full is a worse target than a smaller idle one.
   const healthyFallback = preferHealthy(onlineServers);
-  const { server, nextCounter } = pickByPriority(healthyFallback, counter, inFlightCounts);
+  const { server, nextCounter } = pickByScore(healthyFallback, counter, inFlightCounts, freeVram);
   return { server, reason: "fallback_most_vram", roundRobinCounter: nextCounter };
 }
